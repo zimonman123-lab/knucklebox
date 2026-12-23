@@ -1,0 +1,65 @@
+// Computer monkes: they roam, chase, flee, climb, chat, shoot, race and go floppy.
+import { THREE, V, Q, G, clamp, rand, pick, yawQ, ray, sfx, burst, save, SOLID, UP } from './core.js';
+import { fluid, height, zoneAt, LEVEL0, maze, DEST, MOON } from './world.js';
+import { moveBody, player, EYE } from './player.js';
+import { Monke, Ragdoll, FURS, HATS, FACES, CHESTS, PATTERNS } from './monke.js';
+import { near, struck, kind } from './props.js';
+import { botShot, splat } from './tools.js';
+
+const NAMES = ['Biscuit', 'Coconut', 'Tango', 'Mochi', 'Sir Swings', 'Pickle', 'Bongo', 'Waffles', 'Dizzy', 'Gravy', 'Turbo', 'Noodle', 'Captain Oof', 'Peaches', 'Zigzag', 'Moss'];
+const LINES = {
+  hi: ['yo!', 'nice hat', 'you built that?', 'monke together strong', 'race you to the crane', 'I live in the tree now', 'what does the nuke do?', 'follow me!', 'hoo hoo', 'who left a piano here', 'try the black hole gun', 'the moon is real btw'],
+  it: ['RUN', "I'm it!", 'coming for you', 'here I come', 'nowhere to hide'], flee: ['not me not me', 'too slow!', 'AAAA', 'nope nope nope', "can't catch this"],
+  got: ['gotcha!', 'TAG!', 'ez', 'you are it now'], ow: ['oof', 'my spine', 'rude!', 'wheee', 'do it again', 'I saw my life'], boom: ['WHAT WAS THAT', 'boom!!', 'who did that', 'again again'], zombie: ['braaains', 'bananaaas', 'grrrr'],
+};
+const _d = V(); let uid = 0;
+export class Bot {
+  constructor(o = {}) {
+    this.id = 'b' + uid++; this.bot = true; this.name = o.name || pick(NAMES.filter(n => !G.bots.some(b => b.name === n))) || 'Monke'; this.base = o.look || { fur: pick(FURS), skin: pick(['#c99a6d', '#4b4048', '#e9c7a4', '#8b6a52']), pattern: Math.random() < .5 ? 'plain' : pick(PATTERNS.slice(0, 7)), hat: pick(HATS), face: Math.random() < .5 ? 'none' : pick(FACES), chest: Math.random() < .5 ? 'none' : pick(CHESTS) };
+    this.m = new Monke(this.base, this.name); this.pos = V(); this.vel = V(); this.scale = o.scale || 1; this.yaw = rand(0, 6); this.pitch = 0; this.hp = this.max = o.hp || 100; this.kindOf = o.kind || 'monke'; this.goal = V(); this.think = rand(0, .5); this.pitchV = rand(130, 330); this.sayT = rand(3, 14); this.stuck = 0; this.old = V(); this.dir = V(); this.speed = o.speed || 1; this.acts = 'roam'; this.actT = 0; this.shotT = rand(1, 3); this.air = 0; this.score = 0; this.run = 1; this.stop = 0; this.hands = this.m.hands; this.acc = 0;
+  }
+  place(p) { this.rag?.dispose(); this.pos.copy(p); this.vel.set(0, 0, 0); this.m.hands.forEach(h => h.p.copy(p)); this.old.copy(p); }
+  near(c, a = 8, b = 16) { if (c.y < -60) { this.place(V((Math.floor(rand(-6, 6)) + .5) * maze.s - maze.s / 2, LEVEL0 + 1, (Math.floor(rand(-6, 6)) + .5) * maze.s - maze.s / 2)); return; } const t = rand(0, 6.28), r = rand(a, b), x = clamp(c.x + Math.cos(t) * r, -150, 150), z = clamp(c.z + Math.sin(t) * r, -150, 150); if (c.y > 110) { this.place(V(clamp(x, -26, 26), MOON + 1.5, clamp(z, -26, 26))); return; } const h = ray(V(x, Math.max(c.y + 5, height(x, z) + 4), z), V(0, -1, 0), 80, SOLID); this.place(V(x, (h ? h.p.y : height(x, z)) + EYE + .1, z)); }
+  say(k) { if (this.sayT > 2.5 && k === 'hi') return; const t = LINES[k] ? pick(LINES[k]) : k; this.text = t; this.textT = 3.2; this.sayT = rand(9, 24); this.m.setTag(this.name, t); sfx.babble(this.pos, this.pitchV / this.scale, t.split(' ').length); }
+  look(l) { const k = JSON.stringify(l || 0); if (this.lk === k) return; this.lk = k; this.m.setLook({ ...this.base, ...l }); }
+  knock(v, dmg = 0) { if (this.rag || this.gone) return; if (this.hurt(dmg)) return; if (this.kindOf === 'monster') { this.vel.addScaledVector(v, .5); this.stun = .7; return; } sfx.tone(this.pitchV * 2, this.pitchV, .25, { vol: .3, pos: this.pos, type: 'sawtooth' }); this.m.mesh.visible = false; const r = this.rag = new Ragdoll(this.m.look, this.pos, this.yaw, v, this.scale, 2.6); r.onEnd = () => { this.rag = null; if (this.gone) return; this.m.mesh.visible = this.m.tag.visible = true; this.vel.set(0, 2, 0); this.old.copy(this.pos); if (Math.random() < .5) this.say('ow'); }; }
+  hurt(d, dir) { if (this.kindOf === 'monke') { if (d && dir) this.vel.addScaledVector(dir, 2); return false; } this.hp -= d; if (dir) this.vel.addScaledVector(dir, 1.5); if (this.hp <= 0 && !this.gone) { G.modeHook?.('kill', this); burst(this.pos, '#9dff5e', 26, 4); sfx.pop(this.pos); this.dead = true; return true; } return false; }
+  paint(c, d) { this.look({ fur: c, pattern: 'plain' }); burst(this.pos, c, 14, 3); sfx.noise(900, .1, { vol: .4, pos: this.pos }); this.paintT = 6; if (!G.modeHook?.('paint', this, d)) this.vel.addScaledVector(d, 3); }
+  dispose() { this.gone = true; this.rag?.dispose(); this.m.dispose(); if (this.kart) G.scene.remove(this.kart); }
+
+  // ---- decisions, a few times a second ----
+  decide() {
+    const M = G.mode, o = M.brain?.(this); this.run = 1; this.aimAt = null; if (o) { if (o.goal) this.goal.copy(o.goal); this.run = o.run ?? 1; this.aimAt = o.aim; if (o.flee) this.flee(o.flee); else this.dir.subVectors(this.goal, this.pos); this.stop = o.stop || 0; return; }
+    if (this.actT <= 0) { this.actT = rand(3, 9); this.acts = pick(['roam', 'roam', 'follow', 'dance', 'visit', 'idle']); this.goal.copy(player.pos).add(V(rand(-22, 22), 0, rand(-22, 22))); if (this.acts === 'visit') near(this.pos, 18, p => { if (Math.random() < .4 && !p.rag) { this.goal.copy(p.p); this.toy = p; } }); }
+    const dp = this.pos.distanceTo(player.pos); if (dp > 75 && zoneAt(this.pos) !== zoneAt(player.pos) && !G.net?.on) { this.near(player.pos, 14, 26); } if (this.acts === 'follow') this.goal.copy(player.pos); this.dir.subVectors(this.goal, this.pos); const near2 = this.dir.setY(0).length() < (this.acts === 'follow' ? 3 : 1.2); this.stop = near2 || this.acts === 'idle' || this.acts === 'dance' ? 1 : 0; this.run = this.acts === 'follow' && dp > 9 ? 1 : .55; if (this.acts === 'visit' && near2 && this.toy && !this.toy.gone) { struck(this.toy, .7); if (!this.toy.gone && !this.toy.frozen) this.toy.body.applyImpulse(V(rand(-1, 1), 1, rand(-1, 1)).multiplyScalar(this.toy.mass * 3), true); this.actT = 0; this.toy = null; } if (dp < 9 && this.sayT < 0) this.say('hi');
+  }
+  flee(list) { let best = -1e9, bd = null; const m = V(); for (let i = 0; i < 10; i++) { const a = i / 10 * 6.283 + this.think, d = V(Math.cos(a), 0, Math.sin(a)), q = m.copy(this.pos).addScaledVector(d, 7); let s = rand(0, 1.5) + d.dot(this.dirN || d) * 1.5; for (const t of list) { const k = q.distanceTo(t.pos); s += Math.min(k, 26) * (this.pos.distanceTo(t.pos) < 14 ? 1.4 : .5); } const h = ray(this.pos, d, 5, SOLID); if (h) s -= (5 - h.t) * 1.1; if (Math.hypot(q.x, q.z) > 140) s -= 14; if (q.y > -50 && height(q.x, q.z) < -3.5) s -= 12; if (s > best) { best = s; bd = d; } } this.dirN = bd; this.dir.copy(bd); }
+  update(dt) {
+    this.sayT -= dt; this.actT -= dt; if (this.textT > 0 && (this.textT -= dt) <= 0) this.m.setTag(this.name); if (this.paintT > 0 && (this.paintT -= dt) <= 0) this.look(null);
+    if (this.rag) { this.pos.copy(this.rag.pos).y += .35 * this.scale; this.m.tag.position.copy(this.pos).y += .7; return; }
+    const P = player, far = this.pos.distanceTo(P.pos); this.acc += dt; if (far > 55 && this.acc < .045) return; dt = Math.min(this.acc, .06); this.acc = 0;
+    if ((this.think -= dt) < 0) { this.think = rand(.14, .3); if (this.panic > 0) this.panic--; else this.decide(); if (this.pos.y < -60) this.maze(); if (!this.stop && this.pos.distanceTo(this.old) < .28) { if (++this.stuck > 4) { this.stuck = 0; this.panic = 4; this.dir.set(rand(-1, 1), 0, rand(-1, 1)); this.jump = 1; } } else this.stuck = 0; this.old.copy(this.pos); }
+    this.stun = Math.max(0, (this.stun || 0) - dt); this.air -= dt; const w = _d.copy(this.dir).setY(0); if (w.lengthSq() > .001) w.normalize(); if (this.frozen || this.stop || this.stun) w.set(0, 0, 0);
+    if (w.lengthSq() && this.ground && this.pos.y > -50 && this.pos.y < 60) { const q = this.pos.clone().addScaledVector(w, 2.6), gy = height(q.x, q.z); if (gy < -3.6 && this.pos.y < 3 && zoneAt(q) === 'lava') { w.applyAxisAngle(UP, this.id.length % 2 ? 1.6 : -1.6); } }
+    const sp = 6.6 * this.speed * this.run * (this.kindOf === 'monke' ? .82 + save.botSkill * .16 : 1) * Math.sqrt(this.scale), wet = fluid(V(0, -.4 * this.scale, 0).add(this.pos)), g = this.pos.y > 110 ? G.gravity * .17 : G.mods.lowgrav ? G.gravity * .3 : G.gravity, acc = this.ground ? 40 : 14;
+    if (this.fly) { this.vel.lerp(V().copy(this.dir).normalize().multiplyScalar(this.stop ? 0 : sp), dt * 3); } else { const t = V(w.x * sp - this.vel.x, 0, w.z * sp - this.vel.z); if (!this.ground && !w.lengthSq()) t.set(0, 0, 0); if (t.length() > acc * dt) t.setLength(acc * dt); this.vel.add(t); if (wet === 'water') { this.vel.y += (4 - this.vel.y * 2) * dt * 4; } else this.vel.y -= g * dt; }
+    if (wet === 'lava') { this.vel.y = 13; burst(this.pos, '#ff8a1c', 12, 4); if (this.kindOf !== 'monke') this.hurt(40); G.modeHook?.('lava', this); }
+    this.climb = false; const up = this.dir.y > 1.4; if (this.wall && w.dot(this.wall) < -.25 && !this.frozen && this.pos.y > -60) { this.vel.y = Math.max(this.vel.y, 4.6 * Math.sqrt(this.scale)); this.climb = true; if (ray(this.pos, UP, .55 * this.scale, SOLID)) { this.over = .24; this.wn = this.wall.clone(); } } if ((this.over = (this.over || 0) - dt) > 0) { this.vel.x = this.wn.x * 3.4; this.vel.z = this.wn.z * 3.4; this.vel.y = 4.6; } if (this.ground && !this.frozen && (this.jump || (!this.stop && Math.random() < dt * (up ? 1.6 : .35)))) { this.vel.y = 7.4 * Math.sqrt(this.scale); this.jump = 0; } if (this.acts === 'dance' && this.stop && this.ground && Math.random() < dt * 2) this.vel.y = 3;
+    if (this.vel.length() > 45) this.vel.setLength(45); moveBody(this, V().copy(this.vel).multiplyScalar(dt)); if (this.pos.y < -160) this.near(P.pos);
+    const face = this.aimAt ? _d.subVectors(this.aimAt.pos, this.pos) : w.lengthSq() ? w : this.stop && far < 12 ? _d.subVectors(P.pos, this.pos) : null; if (face) { const y = Math.atan2(-face.x, -face.z), dy = ((y - this.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI; this.yaw += dy * Math.min(1, dt * 9); this.pitch = clamp(Math.atan2(face.y, Math.hypot(face.x, face.z)), -.6, .6) * .7; }
+    if (this.aimAt && (this.shotT -= dt) < 0) { this.shotT = rand(1, 2.8) / (.7 + save.botSkill * .3); const o = this.pos.clone().add(V(0, -.1, 0)), k = V().subVectors(this.aimAt.pos, o), h = ray(o, k.clone().normalize(), k.length() - .6, SOLID); if (!h && k.length() < 40) { k.y += k.length() * .06; k.normalize().add(V(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(.17 / (1 + save.botSkill))).normalize(); botShot(o.addScaledVector(k, .7), k, this.base.fur, (h, who) => { if (who) G.modeHook?.('shot', this); else splat(h.p, h.n, this.base.fur); }); sfx.noise(1800, .06, { vol: .3, pos: this.pos }); } }
+    const q = Q().setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')); let aim = null; if (this.aimAt) aim = { p: V(.26, -.22, -.52).multiplyScalar(this.scale).applyQuaternion(q).add(this.pos), q };
+    const arms = this.m.gait(this.pos, this.yaw, { vel: this.vel, ground: this.ground || !!this.kart, climb: this.climb, dance: this.acts === 'dance' && this.stop, dt, aim }, this.scale); this.m.pose(this.pos, q, arms, this.scale, false, clamp(Math.hypot(this.vel.x, this.vel.z) * .035, 0, .32));
+    if (this.kart) { this.kart.position.copy(this.pos).y -= .62; this.kart.rotation.y = this.yaw; }
+  }
+  maze() { // breadth-first search between office cells
+    const { n, s, walls } = maze, c = p => [clamp(Math.floor(p.x / s + n / 2), 0, n - 1), clamp(Math.floor(p.z / s + n / 2), 0, n - 1)], A = c(this.pos), B = this.goal.y < -60 ? c(this.goal) : [8, 8]; if (A[0] === B[0] && A[1] === B[1]) return; const from = new Map([[B + '', null]]), q = [B]; while (q.length) { const [i, j] = q.shift(); if (i === A[0] && j === A[1]) break; for (const [a, b, w] of [[i + 1, j, `${i + 1},${j}x`], [i - 1, j, `${i},${j}x`], [i, j + 1, `${i},${j + 1}z`], [i, j - 1, `${i},${j}z`]]) if (a >= 0 && b >= 0 && a < n && b < n && !walls.has(w) && !from.has(a + ',' + b)) { from.set(a + ',' + b, [i, j]); q.push([a, b]); } } const nx = from.get(A + ''); if (nx) this.dir.set((nx[0] + .5 - n / 2) * s - this.pos.x, 0, (nx[1] + .5 - n / 2) * s - this.pos.z);
+  }
+}
+G.bots = [];
+export function setBots(n, c = player.pos) { while (G.bots.length > n) G.bots.pop().dispose(); while (G.bots.length < n) { const b = new Bot(); G.bots.push(b); b.near(c); } }
+export function addBot(o, c, a, b) { const k = new Bot(o); G.bots.push(k); k.near(c || player.pos, a, b); return k; }
+export function dropBot(b) { b.dispose(); G.bots = G.bots.filter(x => x !== b); }
+export function kartFor(b) { b.kart = new THREE.Mesh(kind('kart').geo, kind('kart').mesh.material); G.scene.add(b.kart); }
+G.hooks.push((t, d) => { if (t === 'boom') for (const b of G.bots) if (b.kindOf === 'monke' && b.pos.distanceTo(d.pos) < 30 && Math.random() < .25 && !b.rag) b.say('boom'); });
+export function tickBots(dt) { for (const b of [...G.bots]) { b.update(dt); if (b.dead) dropBot(b); } }
